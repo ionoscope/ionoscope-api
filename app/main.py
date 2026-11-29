@@ -4,6 +4,9 @@ import httpx
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from .archive import read_archive
+from .observations import ObservationHistory, read_observations
+from .dataset_explanations import DatasetExplainRequest, explain_dataset
+from .role_context import TaskProfile
 from .schemas import ForecastArchiveResponse
 from .forecast_cache import ensure_aware_utc
 from uuid import uuid5, NAMESPACE_URL
@@ -33,6 +36,29 @@ app = FastAPI(
 
 app.add_middleware(CORSMiddleware, allow_origins=list(get_settings().cors_origins),
                    allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+
+
+@app.get('/api/v1/space-weather',tags=['context'])
+async def space_weather(latitude: float | None = Query(None,ge=-90,le=90),
+                        longitude: float | None = Query(None,ge=-180,le=180)):
+    from .space_weather import collect_space_weather
+    if (latitude is None)!=(longitude is None):
+        raise HTTPException(422,detail={'code':'invalid_request','message':'Both coordinates required'})
+    return await collect_space_weather(latitude,longitude)
+
+
+@app.post('/api/v1/propagation',tags=['context'])
+async def propagation(profile: TaskProfile):
+    from .propagation import calculate_path
+    return await calculate_path(profile,get_settings())
+
+
+@app.post('/api/v1/explain/dataset', tags=['explanations'])
+async def dataset_explanation(request: DatasetExplainRequest):
+    try:
+        return await explain_dataset(request,get_settings())
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, sqlite3.Error, UpstreamServiceError) as exc:
+        raise HTTPException(503,detail={'code':'explanation_unavailable','message':'Dataset explanation unavailable'}) from exc
 
 
 @app.get('/api/v1/forecast/weekly/{station}', tags=['forecast'])
@@ -83,6 +109,22 @@ async def forecast_history(
         return await read_archive(ForecastRequest(station=station).station, start, end, limit, get_settings())
     except (OSError, sqlite3.Error, ValueError, KeyError) as exc:
         raise HTTPException(503, detail={"code": "cache_unavailable", "message": "Forecast archive is unavailable"}) from exc
+
+
+@app.get("/api/v1/observations/{station}", response_model=ObservationHistory, tags=["observations"])
+async def observation_history(station: str = Path(pattern=r"^[A-Za-z0-9_-]{1,32}$")):
+    end = datetime.now(UTC).replace(second=0, microsecond=0)
+    end = end.replace(minute=end.minute // 15 * 15) - timedelta(minutes=15)
+    start = end - timedelta(hours=get_settings().history_hours)
+    try:
+        result = await read_observations(station.upper(), start, end, get_settings())
+        if not any(point.value is not None for point in result.observed) and get_settings().history_hours < 168:
+            result = await read_observations(station.upper(), end-timedelta(days=7), end, get_settings())
+        return result
+    except (UpstreamServiceError, httpx.HTTPError) as exc:
+        raise upstream_http_error(exc) from exc
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(502, detail={"code": "upstream_error", "message": "Invalid observation history"}) from exc
 
 
 @app.post("/api/v1/explain", response_class=StreamingResponse, operation_id="explainForecast",

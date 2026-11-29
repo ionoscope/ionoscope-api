@@ -19,6 +19,7 @@ def utc(value: datetime) -> datetime:
 UTCDateTime = Annotated[datetime, AfterValidator(utc)]
 
 class Role(str, Enum):
+    hf_operator = "hf_operator"
     drone_pilot = "drone_pilot"
     geodesist = "geodesist"
     aviation_emergency = "aviation_emergency"

@@ -20,10 +20,14 @@ class Settings:
     history_hours: int = 24
     cors_origins: tuple[str, ...] = ("http://localhost:4200",)
     llm_url: str = ""
+    llm_service_url: str = ""
     llm_model: str = ""
     llm_api_key: str = ""
     llm_timeout_seconds: float = 60.0
     require_active_stations: bool = False
+    space_weather_enabled: bool = False
+    p533_binary: str = '/opt/itur/bin/ITURHFProp'
+    p533_data_dir: str = '/opt/itur/data'
 
 
 def get_settings() -> Settings:
@@ -32,10 +36,14 @@ def get_settings() -> Settings:
         history_hours=max(1, min(168, int(os.getenv("IONOSCOPE_HISTORY_HOURS", "24")))),
         cors_origins=tuple(x.strip() for x in os.getenv("IONOSCOPE_CORS_ORIGINS", "http://localhost:4200").split(",") if x.strip()),
         llm_url=os.getenv("IONOSCOPE_LLM_URL", ""),
+        llm_service_url=os.getenv("IONOSCOPE_LLM_SERVICE_URL", "").rstrip('/'),
         llm_model=os.getenv("IONOSCOPE_LLM_MODEL", ""),
         llm_api_key=os.getenv("IONOSCOPE_LLM_API_KEY", ""),
         llm_timeout_seconds=float(os.getenv("IONOSCOPE_LLM_TIMEOUT_SECONDS", "60")),
         require_active_stations=os.getenv('IONOSCOPE_REQUIRE_ACTIVE_STATIONS', 'false').lower() == 'true',
+        space_weather_enabled=os.getenv('IONOSCOPE_SPACE_WEATHER_ENABLED', 'true').lower() == 'true',
+        p533_binary=os.getenv('IONOSCOPE_P533_BINARY', Settings.p533_binary),
+        p533_data_dir=os.getenv('IONOSCOPE_P533_DATA_DIR', Settings.p533_data_dir),
         data_api_url=os.getenv("IONOSCOPE_DATA_API_URL", Settings.data_api_url).rstrip("/"),
         ml_service_url=os.getenv("IONOSCOPE_ML_SERVICE_URL", Settings.ml_service_url).rstrip("/"),
         request_timeout_seconds=float(

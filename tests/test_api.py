@@ -73,13 +73,14 @@ def test_inactive_station_cannot_return_cached_forecast(monkeypatch, tmp_path):
     assert response.json()['detail']['code'] == 'station_inactive'
 
 
-def test_station_list_excludes_inactive_entries(monkeypatch, tmp_path):
+def test_station_list_keeps_inactive_entries(monkeypatch, tmp_path):
     monkeypatch.setattr('app.main.get_settings', lambda: isolated_settings(tmp_path))
     async def stations(*args):
         return {'stations': [{'code': 'TR169', 'is_active': True}, {'code': 'OLD00', 'is_active': False}]}
     monkeypatch.setattr(clients, 'get_json', stations)
     response = client.get('/api/v1/forecast/stations')
-    assert [station['code'] for station in response.json()['stations']] == ['TR169']
+    assert [station['code'] for station in response.json()['stations']] == ['TR169', 'OLD00']
+    assert response.json()['stations'][1]['active'] is False
 
 
 def test_station_catalog_keeps_active_stations_without_ready_forecasts(monkeypatch, tmp_path):
@@ -92,7 +93,7 @@ def test_station_catalog_keeps_active_stations_without_ready_forecasts(monkeypat
                              {'code': 'OLD00', 'data_available': True}]}
     monkeypatch.setattr(clients, 'get_json', stations)
     response = client.get('/api/v1/forecast/stations')
-    assert [station['code'] for station in response.json()['stations']] == ['TR169', 'NEW00']
+    assert [station['code'] for station in response.json()['stations']] == ['TR169', 'NEW00', 'OLD00']
     delayed = response.json()['stations'][1]
     assert delayed['active'] is True
     assert delayed['forecast_available'] is False

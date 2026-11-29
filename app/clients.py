@@ -37,9 +37,8 @@ async def fetch_stations(settings: Settings) -> StationListResponse:
     payload = await get_json(settings.data_api_url, "/api/v1/stations", settings)
     try:
         response = StationListResponse.model_validate(payload)
-        response.stations = [station for station in response.stations
-                             if (station.is_active is True if settings.require_active_stations
-                                 else station.is_active is not False)]
+        # The catalog describes known stations, not just currently forecastable ones.
+        # Operational freshness is checked separately when issuing a forecast.
         return response
     except ValidationError as exc:
         raise UpstreamServiceError("Data API returned an invalid station list") from exc

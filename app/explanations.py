@@ -9,10 +9,12 @@ import httpx
 
 from .schemas import ForecastResponse, Role
 from .config import Settings
+from .llm_adapter import explain_saved_forecast
 
 
 def cache_path(forecast_id: str, role: Role, settings: Settings) -> Path:
-    return settings.forecast_cache_dir / "explanations" / f"{forecast_id}_{role.value}.json"
+    namespace = 'structured-v1' if settings.llm_service_url else 'direct-v1'
+    return settings.forecast_cache_dir / "explanations" / namespace / f"{forecast_id}_{role.value}.json"
 
 
 def read_cache(forecast_id, role, settings):
@@ -55,6 +57,14 @@ async def explain_stream(forecast: ForecastResponse, role: Role, settings: Setti
         yield event("done", cached)
         return
     try:
+        if settings.llm_service_url:
+            result = await explain_saved_forecast(forecast, role, settings)
+            # Missing keys/provider failures must not permanently cache the fallback.
+            if result['source'] == 'deepseek':
+                save_cache(cache_path(forecast.forecast_id, role, settings), result)
+            yield event('delta', {'text': result['text']})
+            yield event('done', result)
+            return
         if not settings.llm_url or not settings.llm_model:
             raise ValueError("Explanation provider is not configured")
         # Only the computed summary is sent. No raw observations, features or client numbers.
