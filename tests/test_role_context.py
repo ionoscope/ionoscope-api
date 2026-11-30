@@ -55,3 +55,14 @@ def test_defaults_do_not_mutate_user_profile():
     profile = TaskProfile()
     enrich_role_context({'role': 'geodesist', 'data_status': 'current'}, profile)
     assert profile.gnss_mode is None
+
+
+@pytest.mark.parametrize('role',['hf_operator','geodesist','drone_pilot','aviation_emergency'])
+@pytest.mark.parametrize('status',['current','historical','stale','unavailable'])
+def test_future_window_action_respects_freshness_for_every_role(role,status):
+    result=enrich_role_context(dict(role=role,data_status=status,
+        forecast_outlook={'selection':'next_interval','predicted_mhz':5.4}),
+        TaskProfile(solution='FIX',satellites=19))
+    assert result['allowed_actions'] == (['review_forecast_window'] if status=='current'
+                                        else ['obtain_fresh_data'])
+    assert 'Сопоставимые соседние интервалы для оценки изменения' not in result['missing_inputs']

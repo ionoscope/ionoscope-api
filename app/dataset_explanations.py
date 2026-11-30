@@ -37,6 +37,21 @@ class DatasetResult(BaseModel):
     advice: dict | None = None
 
 
+def hf_window(windows, session_time, now):
+    future = sorted(window for window in windows if window[0] < window[1] and window[1] > now)
+    if session_time is not None and session_time < now:
+        return {'selection': 'past_session'}
+    if session_time is None:
+        selected = next(iter(future), None)
+    else:
+        selected = next((w for w in future if w[0] <= session_time < w[1]), None)
+    if selected is None:
+        return {'selection': 'no_matching_interval'}
+    start, end, value = selected
+    return {'selection': 'session' if session_time is not None else 'next_interval',
+            'target_start': start.isoformat(), 'target_end': end.isoformat(), 'predicted_mhz': value}
+
+
 async def explain_dataset(request, settings):
     station = request.station.upper()
     now = datetime.now(UTC)
@@ -58,6 +73,27 @@ async def explain_dataset(request, settings):
             times = [forecast.forecast_timestamp]
             context['generated_at'] = forecast.generated_at.isoformat()
             context['data_status'] = 'historical' if forecast.forecast_timestamp<=now else 'current'
+            if times[0] > now:
+                from .forecast_cache import evaluate_forecast
+                if evaluate_forecast(forecast, settings, now=now).status != 'fresh':
+                    context['data_status'] = 'stale'
+                start = forecast.forecast_interval_start
+                if start is not None and start < times[0]:
+                    context['forecast_outlook'] = hf_window(
+                        [(start, times[0], forecast.prediction)], request.profile.session_time, now
+                    )
+                    source = next((p for p in forecast.series.observed
+                                   if p.t == forecast.source_timestamp and p.value is not None
+                                   and 0 < p.value <= 100), None)
+                    observed = forecast.observation_timestamp
+                    if (source and forecast.current_fof2_available and observed
+                            and source.t <= observed < start and observed <= forecast.generated_at):
+                        context['forecast_outlook'].update(observed_interval_mhz=source.value,
+                            observed_at=observed.isoformat(),
+                            minutes_before_target_end=round((times[0]-observed).total_seconds()/60, 2))
+                        if 'predicted_mhz' in context['forecast_outlook']:
+                            context['forecast_outlook']['forecast_minus_observed_mhz'] = round(
+                                forecast.prediction - source.value, 3)
     elif request.kind == 'observations':
         if request.forecast_id:
             from .forecast_cache import load_forecast_by_id, ForecastCacheMiss
@@ -98,6 +134,13 @@ async def explain_dataset(request, settings):
         values = [p['prediction'] for p in points]
         times = [utc_timestamp(p['target_end']) for p in points]
         context['data_status'] = 'stale' if weekly.get('worker_stale') or weekly.get('forecast_stale') else 'current'
+        if times:
+            windows = [(utc_timestamp(p['target_start']), end, value)
+                       for p, end, value in zip(points, times, values) if p.get('target_start')]
+            if max(times) <= now:
+                context['data_status'] = 'historical'
+            else:
+                context['forecast_outlook'] = hf_window(windows, request.profile.session_time, now)
     if any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) or not 0<v<=100 for v in values):
         raise ValueError('Invalid dataset values')
     context['sample_count'] = len(values)
@@ -112,12 +155,15 @@ async def explain_dataset(request, settings):
     if values and request.kind != 'weekly':
         target = max(times)
         slot = target.replace(minute=target.minute//15*15, second=0, microsecond=0)
+        if request.kind == 'forecast' and context.get('forecast_outlook'):
+            slot = forecast.forecast_interval_start
         start = slot - timedelta(days=30)
+        history_end = slot - timedelta(days=1) if context.get('forecast_outlook') else slot
         if request.kind == 'observations' and not request.forecast_id and history.start <= start:
             background_points = history.observed
         else:
             try:
-                background_points = (await read_observations(station,start,slot,settings)).observed
+                background_points = (await read_observations(station,start,history_end,settings)).observed
             except (UpstreamServiceError,httpx.HTTPError):
                 background_points = []
         if request.kind == 'observations' and context.get('trend_delta_mhz') is None:
@@ -129,12 +175,46 @@ async def explain_dataset(request, settings):
                     trend_delta_mhz=round(context['last_value_mhz'] - previous, 3))
         daily = {p.t.date(): p.value for p in background_points
                  if start <= p.t < slot and p.value is not None and 0 < p.value <= 100
+                 and (not context.get('forecast_outlook') or (
+                     p.observation_timestamp is not None
+                     and p.t <= p.observation_timestamp <= min(now, forecast.generated_at)))
                  and (p.t.hour,p.t.minute) == (slot.hour,slot.minute)}
         context['reference_samples'] = len(daily)
         if len(daily) >= 20:
             reference = median(daily.values())
             context.update(reference_median_mhz=reference,
                 deviation_percent=round(100*(context['last_value_mhz']/reference-1),2))
+    if request.kind == 'weekly' and context.get('forecast_outlook', {}).get('predicted_mhz') is not None:
+        # Only measurements available by issue time may explain a forecast.
+        outlook = context['forecast_outlook']
+        cutoff = min(now, utc_timestamp(weekly['generated_at'])) if weekly.get('generated_at') else None
+        if cutoff is not None:
+            target = utc_timestamp(outlook['target_start'])
+            slot = target.replace(minute=target.minute//15*15, second=0, microsecond=0)
+            end = cutoff.replace(minute=cutoff.minute//15*15, second=0, microsecond=0)
+            start = end - timedelta(days=30)
+            try:
+                history = (await read_observations(station, start, end, settings)).observed
+            except (UpstreamServiceError, httpx.HTTPError):
+                history = []
+            usable = [p for p in history if p.value is not None and 0 < p.value <= 100
+                      and start <= p.t <= end and p.observation_timestamp is not None
+                      and p.t <= p.observation_timestamp <= cutoff
+                      and p.observation_timestamp < target]
+            if usable:
+                latest = max(usable, key=lambda p: p.observation_timestamp)
+                outlook.update(observed_interval_mhz=latest.value,
+                    observed_at=latest.observation_timestamp.isoformat(),
+                    minutes_before_target_end=round((utc_timestamp(outlook['target_end'])
+                        - latest.observation_timestamp).total_seconds()/60, 2),
+                    forecast_minus_observed_mhz=round(outlook['predicted_mhz']-latest.value, 3))
+            daily = {p.t.date(): p.value for p in usable
+                     if start < p.t < slot and (p.t.hour, p.t.minute) == (slot.hour, slot.minute)}
+            context['reference_samples'] = len(daily)
+            if len(daily) >= 20:
+                reference = median(daily.values())
+                context.update(reference_median_mhz=reference,
+                    deviation_percent=round(100*(outlook['predicted_mhz']/reference-1), 2))
     if settings.space_weather_enabled:
         from .space_weather import collect_space_weather
         latitude,longitude=request.profile.latitude,request.profile.longitude
@@ -152,17 +232,30 @@ async def explain_dataset(request, settings):
         context['space_weather']=await collect_space_weather(latitude,longitude,now=now)
         context['space_weather']['coordinate_basis']=basis
         context['space_weather']['timing_relation']='current_monitoring_only_not_historical_reconstruction_or_weekly_prediction'
+        # Preserve timing after exact timestamps are removed from the LLM prompt.
+        for item in context['space_weather'].get('metrics', {}).values():
+            if item.get('status') not in ('current', 'stale') or not item.get('observed_at'):
+                continue
+            measured = utc_timestamp(item['observed_at'])
+            item['age_minutes'] = round(max(0, (now-measured).total_seconds()/60), 2)
+            target_end = context.get('forecast_outlook', {}).get('target_end')
+            if target_end:
+                item['minutes_before_target_end'] = round(
+                    (utc_timestamp(target_end)-measured).total_seconds()/60, 2)
     if request.role.value=='hf_operator' and request.profile.communication_mode=='long_distance':
         from .propagation import calculate_path
         context['path_calculation']=await calculate_path(request.profile,settings)
+    # Preserve the existing HF card contract while sharing forecast facts across roles.
+    if request.role == Role.hf_operator and context.get('forecast_outlook'):
+        context['hf_outlook'] = context['forecast_outlook']
     context=enrich_role_context(context,request.profile)
     def stable(value):
-        if isinstance(value,dict): return {k:stable(v) for k,v in value.items() if k not in ('as_of','fetched_at')}
+        if isinstance(value,dict): return {k:stable(v) for k,v in value.items() if k not in ('as_of','fetched_at','age_minutes')}
         if isinstance(value,list): return [stable(v) for v in value]
         return value
     key = hashlib.sha256(json.dumps(stable(context),sort_keys=True).encode()).hexdigest()
     context['as_of'] = now.isoformat()
-    path = settings.forecast_cache_dir/'role-explanations-v9'/f'{key}.json'
+    path = settings.forecast_cache_dir/'role-explanations-v11'/f'{key}.json'
     try:
         cached = json.loads(path.read_text(encoding='utf-8'))
         if now.timestamp()-path.stat().st_mtime < 21600:

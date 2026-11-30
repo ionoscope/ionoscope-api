@@ -69,7 +69,7 @@ def enrich_role_context(context, profile):
         missing.append('Координаты самой задачи: региональные данные станции не доказывают применимость к месту работ')
     if context.get('reference_median_mhz') is None:
         missing.append('Согласованная медиана foF2 за тридцать суток')
-    if context.get('trend_delta_mhz') is None:
+    if context.get('trend_delta_mhz') is None and not (context.get('forecast_outlook') or context.get('hf_outlook')):
         missing.append('Сопоставимые соседние интервалы для оценки изменения')
     if not profile.location and profile.latitude is None:
         missing.append('Местоположение задачи и применимость станции к нему')
@@ -109,6 +109,8 @@ def enrich_role_context(context, profile):
         actions=(['inspect_receiver_solution'] if profile.solution in ('FLOAT','NO_FIX')
                  else ['verify_control_point'] if role=='geodesist' and profile.solution=='FIX'
                  else ['collect_navigation_context'])
+    if context.get('forecast_outlook') or context.get('hf_outlook'):
+        actions=['review_forecast_window']
     if context['data_status']!='current':
         actions=['obtain_fresh_data']
         missing.insert(0,'Актуальные измерения/расчёт для текущей работы')
