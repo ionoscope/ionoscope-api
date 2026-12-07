@@ -28,8 +28,8 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 
 COPY --chown=ionoscope:ionoscope . .
 COPY --from=p533-build /opt/itur /opt/itur
-RUN mkdir -p forecast_cache \
-    && chown ionoscope:ionoscope /app forecast_cache
+RUN mkdir -p forecast_cache /app/auth \
+    && chown ionoscope:ionoscope /app forecast_cache /app/auth
 
 USER ionoscope
 

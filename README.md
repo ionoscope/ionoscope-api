@@ -76,6 +76,37 @@ $env:IONOSCOPE_FORECAST_EXPIRE_AFTER_MINUTES = "120"
 
 Defaults use the same local URLs.
 
+## Accounts
+
+The API stores users, sessions, and saved preferences in SQLite. Mount a named
+volume at `/app/auth` in deployment. The API container runs as `ionoscope` (UID
+10001), which owns this directory in the image.
+
+- `IONOSCOPE_AUTH_DB_PATH` sets the database path. The default is `/app/auth/users.db`.
+- `IONOSCOPE_COOKIE_SECURE` defaults to `true`. Set it to `false` for local HTTP development.
+- `FORWARDED_ALLOW_IPS` is Uvicorn's trusted proxy list. In a gateway deployment,
+  configure it for the nginx proxy so login limits use the forwarded client address.
+
+Run these commands inside the API container, using the public site URL in invite links.
+
+```sh
+python -m app.users invite user@example.com --base-url https://ionoscope.example
+python -m app.users list
+python -m app.users disable user@example.com
+python -m app.users reset user@example.com --base-url https://ionoscope.example
+```
+
+Invite links expire after 24 hours and work once. Issuing a new link replaces any
+pending link. Disabling an account revokes its sessions and pending invite. Reset
+revokes all sessions and requires a new password. A disabled user can regain access
+by redeeming a fresh invite issued by an administrator.
+
+Passwords must have at least 12 characters when redeeming an invite. Sessions last
+30 days. After five failed logins for an email or client address within 15 minutes,
+the next attempt returns HTTP 429. The gateway uses `GET /api/v1/auth/check` to
+validate sessions before proxying protected API requests. Saved task presets, places,
+and defaults are exposed under `/api/v1/me`.
+
 ## Run
 
 ```powershell
@@ -95,6 +126,9 @@ http://127.0.0.1:8000/docs
 - `GET /api/v1/forecast/status/{station}`
 - `POST /api/v1/forecast`
 - `POST /api/v1/forecast/refresh`
+
+Add `?active_only=true` to the station list to show only stations marked active
+by DIDBase discovery.
 
 `POST /api/v1/forecast` is the user-facing endpoint. It returns a cached
 forecast only while it remains usable. Missing or expired forecasts are

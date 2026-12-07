@@ -21,9 +21,11 @@ from fastapi import FastAPI, HTTPException, Path, Query
 
 from .clients import InsufficientObservationError, UpstreamServiceError, build_forecast, fetch_stations, ensure_station_active
 from .clients import get_json
+from .auth import router as auth_router
 from .config import Settings, get_settings
 from .forecast_cache import ForecastCacheMiss, evaluate_forecast, get_forecast_status, load_forecast, save_forecast, load_forecast_by_id
 from .schemas import ErrorResponse, ForecastRequest, ForecastResponse, ForecastStatusResponse, HealthResponse, StationListResponse
+from .preferences import router as preferences_router
 
 
 app = FastAPI(
@@ -35,7 +37,10 @@ app = FastAPI(
 
 
 app.add_middleware(CORSMiddleware, allow_origins=list(get_settings().cors_origins),
-                   allow_methods=["GET", "POST"], allow_headers=["Content-Type"])
+                   allow_credentials=True, allow_methods=["GET", "POST", "PUT", "DELETE"],
+                   allow_headers=["Content-Type"])
+app.include_router(auth_router)
+app.include_router(preferences_router)
 
 
 @app.get('/api/v1/space-weather',tags=['context'])
@@ -157,16 +162,19 @@ def health() -> HealthResponse:
 
 
 @app.get("/api/v1/forecast/stations", response_model=StationListResponse, tags=["forecast"])
-async def forecast_stations() -> StationListResponse:
+async def forecast_stations(active_only: bool = False) -> StationListResponse:
     try:
         settings = get_settings()
         result = await fetch_stations(settings)
+        if active_only:
+            result.stations = [station for station in result.stations
+                               if station.is_active is True or (station.is_active is None and station.active)]
         for station in result.stations:
             status = get_forecast_status(station.code, settings)
             station.name = station.location or station.code
             station.lat = station.latitude
             station.lon = station.longitude_180 if station.longitude_180 is not None else station.longitude
-            station.active = station.is_active is True
+            station.active = active_only or station.is_active is True
             station.forecast_available = station.active and (station.data_available or status.is_usable)
             station.freshness_status = status.status
             station.stale_after, station.valid_until = status.stale_after, status.valid_until
