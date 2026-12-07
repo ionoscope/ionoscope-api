@@ -172,11 +172,11 @@ def test_login_rate_limit_and_window(auth_db, monkeypatch, limit_by):
         async with httpx.AsyncClient(transport=transport, base_url=BASE_URL) as client:
             return await client.post(f'{AUTH}/login', json={'email': email, 'password': 'wrong'})
 
-    for attempt in range(6):
+    for attempt in range(9):
         email = EMAIL if limit_by == 'email' else f'{attempt}@example.com'
         address = f'192.0.2.{attempt + 1}' if limit_by == 'email' else '192.0.2.1'
         response = asyncio.run(login(email, address))
-        if attempt < 5:
+        if attempt < 8:
             check_error(response, 401, 'invalid_credentials')
         else:
             check_error(response, 429, 'too_many_attempts')

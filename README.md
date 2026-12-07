@@ -102,7 +102,7 @@ revokes all sessions and requires a new password. A disabled user can regain acc
 by redeeming a fresh invite issued by an administrator.
 
 Passwords must have at least 12 characters when redeeming an invite. Sessions last
-30 days. After five failed logins for an email or client address within 15 minutes,
+30 days. After eight failed logins for an email or client address within 15 minutes,
 the next attempt returns HTTP 429. The gateway uses `GET /api/v1/auth/check` to
 validate sessions before proxying protected API requests. Saved task presets, places,
 and defaults are exposed under `/api/v1/me`.

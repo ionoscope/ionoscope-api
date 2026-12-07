@@ -15,7 +15,7 @@ from argon2.exceptions import VerifyMismatchError
 SESSION_SECONDS = 30 * 24 * 60 * 60
 INVITE_SECONDS = 24 * 60 * 60
 LOGIN_WINDOW_SECONDS = 15 * 60
-LOGIN_FAILURE_LIMIT = 5
+LOGIN_FAILURE_LIMIT = 8
 PASSWORD_HASHER = PasswordHasher()
 
 SCHEMA = """
