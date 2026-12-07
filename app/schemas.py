@@ -110,7 +110,8 @@ class ErrorDetail(APIModel):
     code: Literal["invalid_station", "station_not_found", "parameter_unavailable", "forecast_unavailable",
                   "insufficient_observations", "forecast_expired", "explanation_unavailable", "upstream_error",
                   "upstream_timeout", "invalid_request", "station_inactive", "cache_unavailable", "not_found",
-                  "request_error", "internal_error", "rate_limited"]
+                  "request_error", "internal_error", "rate_limited", "unauthenticated",
+                  "invalid_credentials", "too_many_attempts", "invite_invalid"]
     message: str
 
 

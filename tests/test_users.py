@@ -292,3 +292,21 @@ def test_active_only_station_filter(monkeypatch, tmp_path):
     assert [row['code'] for row in rows] == ['TR169', 'FLAG']
     assert all(row['active'] for row in rows)
     assert (rows[0]['name'], rows[0]['country'], rows[0]['lat'], rows[0]['lon']) == ('Tromso', 'Norway', 69.6, 19.2)
+
+
+def test_auth_error_codes_are_published():
+    codes = app.openapi()['components']['schemas']['ErrorDetail']['properties']['code']['enum']
+    assert {'unauthenticated', 'invalid_credentials', 'too_many_attempts', 'invite_invalid'} <= set(codes), 'auth error codes are not published in the contract'
+
+
+@pytest.mark.parametrize('path', [f'{AUTH}/me', f'{ME}/places', f'{ME}/presets', f'{ME}/defaults'])
+def test_account_responses_are_not_cached(auth_db, path):
+    client = TestClient(app, base_url=BASE_URL)
+    accept(client)
+    assert client.get(path).headers.get('cache-control') == 'no-store', 'account data may be cached'
+
+
+def test_auth_database_allows_concurrent_readers(auth_db):
+    accept(TestClient(app, base_url=BASE_URL))
+    with sqlite3.connect(auth_db) as db:
+        assert db.execute('PRAGMA journal_mode').fetchone()[0] == 'wal', 'auth database does not use write-ahead logging'

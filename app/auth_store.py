@@ -66,8 +66,9 @@ COMMIT;
 @contextmanager
 def connect(path: Path, *, write: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path)) as db, db:
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode = WAL")
         db.execute("PRAGMA foreign_keys = ON")
         if db.execute("PRAGMA user_version").fetchone()[0] == 0:
             db.executescript(SCHEMA)
