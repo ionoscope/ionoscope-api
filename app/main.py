@@ -21,6 +21,7 @@ from fastapi import FastAPI, HTTPException, Path, Query
 
 from .clients import InsufficientObservationError, UpstreamServiceError, build_forecast, fetch_stations, ensure_station_active
 from .clients import get_json
+from .admin import router as admin_router
 from .auth import router as auth_router
 from .config import Settings, get_settings
 from .forecast_cache import ForecastCacheMiss, evaluate_forecast, get_forecast_status, load_forecast, save_forecast, load_forecast_by_id
@@ -40,6 +41,7 @@ app.add_middleware(CORSMiddleware, allow_origins=list(get_settings().cors_origin
                    allow_credentials=True, allow_methods=["GET", "POST", "PUT", "DELETE"],
                    allow_headers=["Content-Type"])
 app.include_router(auth_router)
+app.include_router(admin_router)
 app.include_router(preferences_router)
 
 

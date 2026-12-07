@@ -6,7 +6,7 @@ from hashlib import sha256
 from pathlib import Path
 from secrets import token_urlsafe
 import sqlite3
-from time import time
+from time import monotonic, sleep, time
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
@@ -16,6 +16,7 @@ SESSION_SECONDS = 30 * 24 * 60 * 60
 INVITE_SECONDS = 24 * 60 * 60
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_FAILURE_LIMIT = 8
+DB_TIMEOUT_SECONDS = 10
 PASSWORD_HASHER = PasswordHasher()
 
 SCHEMA = """
@@ -58,20 +59,52 @@ CREATE TABLE IF NOT EXISTS user_defaults (
     user_id INTEGER PRIMARY KEY REFERENCES users(id),
     payload TEXT NOT NULL
 );
-PRAGMA user_version = 1;
 COMMIT;
 """
+
+
+class UserConflict(Exception):
+    """Signal that an operation would remove protected admin access."""
+
+
+class AdminRequired(Exception):
+    """Signal that an actor no longer has admin access."""
+
+
+class UserNotFound(Exception):
+    """Signal that the target account does not exist."""
+
+
+def enable_wal(db: sqlite3.Connection) -> None:
+    deadline = monotonic() + DB_TIMEOUT_SECONDS
+    while True:
+        try:
+            db.execute("PRAGMA journal_mode = WAL")
+            return
+        except sqlite3.OperationalError as exc:
+            if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or monotonic() >= deadline:
+                raise
+            sleep(0.01)
 
 
 @contextmanager
 def connect(path: Path, *, write: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True)
-    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+    with closing(sqlite3.connect(path, timeout=DB_TIMEOUT_SECONDS)) as db, db:
         db.row_factory = sqlite3.Row
-        db.execute("PRAGMA journal_mode = WAL")
+        enable_wal(db)
         db.execute("PRAGMA foreign_keys = ON")
-        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
             db.executescript(SCHEMA)
+        if version < 2:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+                    db.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+                    db.execute("ALTER TABLE users ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
+                    db.execute("UPDATE users SET created_at = ?", (time(),))
+                    db.execute("PRAGMA user_version = 2")
         if write:
             db.execute("BEGIN IMMEDIATE")
         yield db
@@ -81,37 +114,94 @@ def normalize_email(email: str) -> str:
     return email.strip().lower()
 
 
+def valid_email(email: str) -> bool:
+    return email.count("@") == 1 and all(email.split("@")) and not any(char.isspace() for char in email)
+
+
 def token_hash(token: str) -> str:
     return sha256(token.encode()).hexdigest()
 
 
-def issue_invite(path: Path, email: str, *, reset: bool = False) -> str:
+def require_admin(db: sqlite3.Connection, actor_id: int | None) -> None:
+    if actor_id is not None and db.execute(
+        "SELECT 1 FROM users WHERE id = ? AND is_admin = 1 AND disabled = 0 AND password_hash IS NOT NULL",
+        (actor_id,),
+    ).fetchone() is None:
+        raise AdminRequired
+
+
+def protect_admin(db: sqlite3.Connection, user: sqlite3.Row, actor_id: int | None, *, protect_self: bool = True) -> None:
+    if not user["is_admin"]:
+        return
+    if protect_self and user["id"] == actor_id:
+        raise UserConflict("You cannot disable or demote your own account")
+    if not user["disabled"] and user["password_hash"] is not None and db.execute(
+        "SELECT 1 FROM users WHERE id != ? AND is_admin = 1 AND disabled = 0 AND password_hash IS NOT NULL",
+        (user["id"],),
+    ).fetchone() is None:
+        raise UserConflict("This operation would remove the last active admin")
+
+
+def find_user(db: sqlite3.Connection, email: str) -> sqlite3.Row | None:
+    return db.execute("SELECT id, is_admin, disabled, password_hash FROM users WHERE email = ?", (email,)).fetchone()
+
+
+def issue_invite(path: Path, email: str, *, reset: bool = False, is_admin: bool | None = None,
+                 actor_id: int | None = None) -> str:
     token = token_urlsafe(32)
     with connect(path, write=True) as db:
-        db.execute("INSERT INTO users(email) VALUES (?) ON CONFLICT(email) DO NOTHING", (email,))
-        user_id = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()["id"]
+        require_admin(db, actor_id)
+        user = find_user(db, email)
+        now = time()
+        if user is None:
+            if reset and actor_id is not None:
+                raise UserNotFound
+            user_id = db.execute("INSERT INTO users(email, is_admin, created_at) VALUES (?, ?, ?)",
+                                 (email, bool(is_admin), now)).lastrowid
+        else:
+            user_id = user["id"]
+            if is_admin is False or reset:
+                protect_admin(db, user, actor_id, protect_self=is_admin is False)
+            if is_admin is not None:
+                db.execute("UPDATE users SET is_admin = ? WHERE id = ?", (is_admin, user_id))
         db.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
         if reset:
             db.execute("UPDATE users SET password_hash = NULL WHERE id = ?", (user_id,))
             db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
         db.execute("INSERT INTO invites(token_hash, user_id, expires_at) VALUES (?, ?, ?)",
-                   (token_hash(token), user_id, time() + INVITE_SECONDS))
+                   (token_hash(token), user_id, now + INVITE_SECONDS))
     return token
 
 
 def list_users(path: Path) -> list[sqlite3.Row]:
     with connect(path) as db:
-        return db.execute("SELECT email, disabled, password_hash IS NULL AS pending FROM users ORDER BY email").fetchall()
+        return db.execute(
+            "SELECT email, is_admin, disabled, password_hash IS NULL AS pending, created_at FROM users ORDER BY email"
+        ).fetchall()
 
 
-def disable_user(path: Path, email: str) -> bool:
+def disable_user(path: Path, email: str, *, actor_id: int | None = None) -> bool:
     with connect(path, write=True) as db:
-        user = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        require_admin(db, actor_id)
+        user = find_user(db, email)
         if user is None:
             return False
+        protect_admin(db, user, actor_id)
         db.execute("UPDATE users SET disabled = 1 WHERE id = ?", (user["id"],))
         db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
         db.execute("DELETE FROM invites WHERE user_id = ?", (user["id"],))
+    return True
+
+
+def set_admin(path: Path, email: str, is_admin: bool, *, actor_id: int | None = None) -> bool:
+    with connect(path, write=True) as db:
+        require_admin(db, actor_id)
+        user = find_user(db, email)
+        if user is None:
+            return False
+        if not is_admin:
+            protect_admin(db, user, actor_id)
+        db.execute("UPDATE users SET is_admin = ? WHERE id = ?", (is_admin, user["id"]))
     return True
 
 
@@ -205,7 +295,7 @@ def create_session(db: sqlite3.Connection, user_id: int, now: float) -> str:
 def session_user(path: Path, token: str) -> sqlite3.Row | None:
     with connect(path) as db:
         return db.execute(
-            """SELECT users.id, users.email FROM sessions JOIN users ON users.id = sessions.user_id
+            """SELECT users.id, users.email, users.is_admin FROM sessions JOIN users ON users.id = sessions.user_id
                WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.disabled = 0""",
             (token_hash(token), time()),
         ).fetchone()
