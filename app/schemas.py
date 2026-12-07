@@ -111,7 +111,7 @@ class ErrorDetail(APIModel):
                   "insufficient_observations", "forecast_expired", "explanation_unavailable", "upstream_error",
                   "upstream_timeout", "invalid_request", "station_inactive", "cache_unavailable", "not_found",
                   "request_error", "internal_error", "rate_limited", "unauthenticated",
-                  "invalid_credentials", "too_many_attempts", "invite_invalid"]
+                  "invalid_credentials", "too_many_attempts", "invite_invalid", "forbidden", "conflict"]
     message: str
 
 

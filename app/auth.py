@@ -23,6 +23,12 @@ class Account(BaseModel):
     email: str
 
 
+class AccountRole(Account):
+    """Identify the account and its admin role."""
+
+    is_admin: bool
+
+
 class LoginRequest(Account):
     """Carry the email and password for login."""
 
@@ -103,8 +109,8 @@ def logout(session: SessionCookie = None) -> Response:
 
 
 @router.get("/me", responses=UNAUTHENTICATED)
-def me(user: CurrentUser) -> Account:
-    return Account(email=user["email"])
+def me(user: CurrentUser) -> AccountRole:
+    return AccountRole(email=user["email"], is_admin=bool(user["is_admin"]))
 
 
 @router.get("/check", status_code=204, responses=UNAUTHENTICATED)

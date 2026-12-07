@@ -84,6 +84,7 @@ volume at `/app/auth` in deployment. The API container runs as `ionoscope` (UID
 
 - `IONOSCOPE_AUTH_DB_PATH` sets the database path. The default is `/app/auth/users.db`.
 - `IONOSCOPE_COOKIE_SECURE` defaults to `true`. Set it to `false` for local HTTP development.
+- `IONOSCOPE_PUBLIC_URL` is the site address used in admin invite links, for example `https://iono-scope.ru`. When it is empty, links use the request scheme (or `X-Forwarded-Proto`) and the `Host` header.
 - `FORWARDED_ALLOW_IPS` is Uvicorn's trusted proxy list. In a gateway deployment,
   configure it for the nginx proxy so login limits use the forwarded client address.
 
