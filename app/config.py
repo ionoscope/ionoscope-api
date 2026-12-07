@@ -30,12 +30,14 @@ class Settings:
     p533_data_dir: str = '/opt/itur/data'
     auth_db_path: Path = Path("/app/auth/users.db")
     cookie_secure: bool = True
+    public_url: str = ""
 
 
 def get_settings() -> Settings:
     return Settings(
         auth_db_path=Path(os.getenv("IONOSCOPE_AUTH_DB_PATH", str(Settings.auth_db_path))),
         cookie_secure=os.getenv("IONOSCOPE_COOKIE_SECURE", "true").lower() != "false",
+        public_url=os.getenv("IONOSCOPE_PUBLIC_URL", "").strip().rstrip("/"),
         shadow_journal_path=Path(os.getenv("IONOSCOPE_FORECAST_SHADOW_DB", str(Settings.shadow_journal_path))) if os.getenv("IONOSCOPE_FORECAST_SHADOW_DB", str(Settings.shadow_journal_path)) else None,
         history_hours=max(1, min(168, int(os.getenv("IONOSCOPE_HISTORY_HOURS", "24")))),
         cors_origins=tuple(x.strip() for x in os.getenv("IONOSCOPE_CORS_ORIGINS", "http://localhost:4200").split(",") if x.strip()),

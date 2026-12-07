@@ -461,7 +461,7 @@ def test_admin_invite_list_and_reinvite(admin_client):
         assert datetime.fromisoformat(user['created_at']).utcoffset().total_seconds() == 0
 
     response = admin_client.post(ADMIN, json={**body, 'is_admin': True},
-                                 headers={'X-Forwarded-Proto': 'http', 'X-Forwarded-Host': 'public.example.com:8080'})
+                                 headers={'X-Forwarded-Proto': 'http', 'Host': 'public.example.com:8080', 'X-Forwarded-Host': 'attacker.example'})
     assert response.status_code == 201
     url = response.json()['invite_url']
     assert url.startswith('http://public.example.com:8080/invite/')
@@ -548,3 +548,10 @@ def test_cli_admin_flags_and_role_listing(admin_client):
     cli('admin', SECOND_EMAIL)
     assert f'{SECOND_EMAIL}\tactive\tadmin' in cli('list').splitlines()
     assert other.get(f'{AUTH}/me').json() == {'email': SECOND_EMAIL, 'is_admin': True}
+
+
+def test_admin_invite_link_uses_the_configured_public_address(admin_client, monkeypatch):
+    monkeypatch.setenv('IONOSCOPE_PUBLIC_URL', 'https://iono.example/')
+    response = admin_client.post(ADMIN, json={'email': SECOND_EMAIL, 'is_admin': False},
+                                 headers={'Host': 'attacker.example', 'X-Forwarded-Host': 'attacker.example'})
+    assert response.json()['invite_url'].startswith('https://iono.example/invite/'), 'invite link follows request headers'

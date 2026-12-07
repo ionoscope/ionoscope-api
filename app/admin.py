@@ -69,9 +69,9 @@ def user_change():
 
 
 def invite_result(request: Request, email: str, token: str) -> AdminInvite:
-    proto = request.headers.get("x-forwarded-proto") or request.url.scheme
-    host = request.headers.get("x-forwarded-host") or request.url.netloc
-    return AdminInvite(email=email, invite_url=f"{proto}://{host}/invite/{token}")
+    origin = get_settings().public_url or (
+        f"{request.headers.get('x-forwarded-proto') or request.url.scheme}://{request.url.netloc}")
+    return AdminInvite(email=email, invite_url=f"{origin}/invite/{token}")
 
 
 @router.get("")
