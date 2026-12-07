@@ -1,0 +1,216 @@
+"""Store accounts, invite links, sessions and login failures in SQLite."""
+
+from contextlib import closing, contextmanager
+from functools import lru_cache
+from hashlib import sha256
+from pathlib import Path
+from secrets import token_urlsafe
+import sqlite3
+from time import time
+
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError
+
+
+SESSION_SECONDS = 30 * 24 * 60 * 60
+INVITE_SECONDS = 24 * 60 * 60
+LOGIN_WINDOW_SECONDS = 15 * 60
+LOGIN_FAILURE_LIMIT = 8
+PASSWORD_HASHER = PasswordHasher()
+
+SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT,
+    disabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS invites (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL UNIQUE REFERENCES users(id),
+    expires_at REAL NOT NULL,
+    used_at REAL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    expires_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS sessions_user_id ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires_at);
+CREATE TABLE IF NOT EXISTS login_failures (
+    email TEXT NOT NULL,
+    address TEXT NOT NULL,
+    failed_at REAL NOT NULL
+);
+CREATE INDEX IF NOT EXISTS login_failures_email ON login_failures(email, failed_at);
+CREATE INDEX IF NOT EXISTS login_failures_address ON login_failures(address, failed_at);
+CREATE INDEX IF NOT EXISTS login_failures_time ON login_failures(failed_at);
+CREATE TABLE IF NOT EXISTS saved_items (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK(kind IN ('presets', 'places')),
+    payload TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS saved_items_owner ON saved_items(user_id, kind);
+CREATE TABLE IF NOT EXISTS user_defaults (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    payload TEXT NOT NULL
+);
+PRAGMA user_version = 1;
+COMMIT;
+"""
+
+
+@contextmanager
+def connect(path: Path, *, write: bool = False):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path, timeout=10)) as db, db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA journal_mode = WAL")
+        db.execute("PRAGMA foreign_keys = ON")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            db.executescript(SCHEMA)
+        if write:
+            db.execute("BEGIN IMMEDIATE")
+        yield db
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+def token_hash(token: str) -> str:
+    return sha256(token.encode()).hexdigest()
+
+
+def issue_invite(path: Path, email: str, *, reset: bool = False) -> str:
+    token = token_urlsafe(32)
+    with connect(path, write=True) as db:
+        db.execute("INSERT INTO users(email) VALUES (?) ON CONFLICT(email) DO NOTHING", (email,))
+        user_id = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()["id"]
+        db.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
+        if reset:
+            db.execute("UPDATE users SET password_hash = NULL WHERE id = ?", (user_id,))
+            db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        db.execute("INSERT INTO invites(token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+                   (token_hash(token), user_id, time() + INVITE_SECONDS))
+    return token
+
+
+def list_users(path: Path) -> list[sqlite3.Row]:
+    with connect(path) as db:
+        return db.execute("SELECT email, disabled, password_hash IS NULL AS pending FROM users ORDER BY email").fetchall()
+
+
+def disable_user(path: Path, email: str) -> bool:
+    with connect(path, write=True) as db:
+        user = db.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+        if user is None:
+            return False
+        db.execute("UPDATE users SET disabled = 1 WHERE id = ?", (user["id"],))
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+        db.execute("DELETE FROM invites WHERE user_id = ?", (user["id"],))
+    return True
+
+
+def valid_invite(db: sqlite3.Connection, digest: str, now: float) -> sqlite3.Row | None:
+    return db.execute(
+        """SELECT users.id, users.email FROM invites JOIN users ON users.id = invites.user_id
+           WHERE invites.token_hash = ? AND invites.expires_at > ? AND invites.used_at IS NULL""",
+        (digest, now),
+    ).fetchone()
+
+
+def invite_email(path: Path, token: str) -> str | None:
+    with connect(path) as db:
+        user = valid_invite(db, token_hash(token), time())
+    return user["email"] if user else None
+
+
+def redeem_invite(path: Path, token: str, password: str) -> tuple[str, str] | None:
+    digest = token_hash(token)
+    with connect(path) as db:
+        if valid_invite(db, digest, time()) is None:
+            return None
+
+    password_hash = PASSWORD_HASHER.hash(password)
+    with connect(path, write=True) as db:
+        now = time()
+        user = valid_invite(db, digest, now)
+        if user is None:
+            return None
+        db.execute("UPDATE users SET password_hash = ?, disabled = 0 WHERE id = ?",
+                   (password_hash, user["id"]))
+        db.execute("UPDATE invites SET used_at = ? WHERE token_hash = ?", (now, digest))
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))
+        return user["email"], create_session(db, user["id"], now)
+
+
+@lru_cache(maxsize=1)
+def dummy_password_hash() -> str:
+    return PASSWORD_HASHER.hash(token_urlsafe(32))
+
+
+def rate_limited(db: sqlite3.Connection, email: str, address: str, cutoff: float) -> bool:
+    return db.execute(
+        """SELECT (SELECT count(*) FROM login_failures WHERE email = ? AND failed_at > ?) >= ?
+               OR (SELECT count(*) FROM login_failures WHERE address = ? AND failed_at > ?) >= ?""",
+        (email, cutoff, LOGIN_FAILURE_LIMIT, address, cutoff, LOGIN_FAILURE_LIMIT),
+    ).fetchone()[0]
+
+
+class TooManyAttempts(Exception):
+    """Signal that an email address or client address reached its failure limit."""
+
+
+def login(path: Path, email: str, password: str, address: str) -> tuple[str, str] | None:
+    email = normalize_email(email)
+    with connect(path) as db:
+        if rate_limited(db, email, address, time() - LOGIN_WINDOW_SECONDS):
+            raise TooManyAttempts
+        user = db.execute("SELECT id, email, password_hash FROM users WHERE email = ? AND disabled = 0",
+                          (email,)).fetchone()
+    stored_hash = user["password_hash"] if user else None
+    try:
+        verified = PASSWORD_HASHER.verify(stored_hash or dummy_password_hash(), password)
+    except VerifyMismatchError:
+        verified = False
+
+    with connect(path, write=True) as db:
+        now = time()
+        cutoff = now - LOGIN_WINDOW_SECONDS
+        if rate_limited(db, email, address, cutoff):
+            raise TooManyAttempts
+        db.execute("DELETE FROM login_failures WHERE failed_at <= ?", (cutoff,))
+        if stored_hash and verified:
+            current = db.execute("SELECT 1 FROM users WHERE id = ? AND password_hash = ? AND disabled = 0",
+                                 (user["id"], stored_hash)).fetchone()
+            if current:
+                return user["email"], create_session(db, user["id"], now)
+        db.execute("INSERT INTO login_failures(email, address, failed_at) VALUES (?, ?, ?)",
+                   (email, address, now))
+    return None
+
+
+def create_session(db: sqlite3.Connection, user_id: int, now: float) -> str:
+    token = token_urlsafe(32)
+    db.execute("DELETE FROM sessions WHERE expires_at <= ?", (now,))
+    db.execute("INSERT INTO sessions(token_hash, user_id, expires_at) VALUES (?, ?, ?)",
+               (token_hash(token), user_id, now + SESSION_SECONDS))
+    return token
+
+
+def session_user(path: Path, token: str) -> sqlite3.Row | None:
+    with connect(path) as db:
+        return db.execute(
+            """SELECT users.id, users.email FROM sessions JOIN users ON users.id = sessions.user_id
+               WHERE sessions.token_hash = ? AND sessions.expires_at > ? AND users.disabled = 0""",
+            (token_hash(token), time()),
+        ).fetchone()
+
+
+def delete_session(path: Path, token: str) -> None:
+    with connect(path, write=True) as db:
+        db.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash(token),))
