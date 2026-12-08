@@ -21,7 +21,7 @@ class LLMKeyRequest(BaseModel):
     @classmethod
     def validate_key(cls, value: SecretStr) -> SecretStr:
         key = value.get_secret_value().strip()
-        if not re.fullmatch(r"[!-~]{5,512}", key):
+        if not re.fullmatch(r"[!-~]{20,512}", key):
             raise ValueError("Invalid provider API key")
         return SecretStr(key)
 
@@ -31,6 +31,7 @@ class LLMKeyStatus(BaseModel):
     configured: bool = False
     provider: Provider | None = None
     last4: str | None = None
+    readable: bool = True
 
 
 def encryption(settings: Settings) -> Fernet | None:
@@ -47,12 +48,21 @@ def keys_unavailable() -> HTTPException:
 
 
 def key_status(user_id: int, settings: Settings) -> LLMKeyStatus:
-    if encryption(settings) is None:
+    cipher = encryption(settings)
+    if cipher is None:
         return LLMKeyStatus(available=False)
     with connect(settings.auth_db_path) as db:
-        row = db.execute("SELECT provider, last4 FROM user_llm_keys WHERE user_id = ?", (user_id,)).fetchone()
+        row = db.execute(
+            "SELECT provider, ciphertext, last4 FROM user_llm_keys WHERE user_id = ?", (user_id,),
+        ).fetchone()
     if row is None:
         return LLMKeyStatus(available=True)
+    try:
+        cipher.decrypt(row["ciphertext"])
+    except InvalidToken:
+        return LLMKeyStatus(
+            available=True, configured=True, provider=row["provider"], last4=row["last4"], readable=False,
+        )
     return LLMKeyStatus(available=True, configured=True, provider=row["provider"], last4=row["last4"])
 
 

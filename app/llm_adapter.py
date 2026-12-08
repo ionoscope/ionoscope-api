@@ -36,10 +36,11 @@ async def post_explanation(path: str, payload: dict, settings: Settings,
     try:
         async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
             response = await client.post(settings.llm_service_url + prefix + path, json=payload, headers=headers)
-        if override and response.status_code == 424:
-            data = response.json()
+        if override and response.status_code in (401, 402, 403, 424):
+            data = response.json() if response.status_code == 424 else {}
             detail = data.get("detail") if isinstance(data, dict) else None
-            if isinstance(detail, dict) and detail.get("code") == "override_key_rejected":
+            if response.status_code != 424 or (
+                    isinstance(detail, dict) and detail.get("code") == "override_key_rejected"):
                 raise HTTPException(424, detail={
                     "code": "personal_llm_key_rejected",
                     "message": "Провайдер отклонил ваш личный ключ, проверьте его в «Настройках»",

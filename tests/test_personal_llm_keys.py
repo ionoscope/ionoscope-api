@@ -14,8 +14,8 @@ DATASET = "/api/v1/explain/dataset"
 CONTEXT = {"station": "TR169", "role": "geodesist", "kind": "observations"}
 KEY = "example-personal-key-abcd"
 BODY = {"provider": "polza", "api_key": KEY}
-UNCONFIGURED = {"available": True, "configured": False, "provider": None, "last4": None}
-CONFIGURED = {"available": True, "configured": True, "provider": "polza", "last4": "abcd"}
+UNCONFIGURED = {"available": True, "configured": False, "provider": None, "last4": None, "readable": True}
+CONFIGURED = {"available": True, "configured": True, "provider": "polza", "last4": "abcd", "readable": True}
 
 
 @pytest.fixture
@@ -171,3 +171,24 @@ def test_a_personal_result_is_not_written_to_the_shared_cache(account_db, provid
     client.put(URL, json=BODY)
     result = client.post(DATASET, json=CONTEXT)
     assert (result.status_code, list((tmp_path / "cache").rglob("*.json"))) == (200, [])
+
+
+def test_status_reports_a_key_that_no_longer_decrypts_as_unreadable(account_db, monkeypatch):
+    client = signed_in(account_db)
+    client.put(URL, json=BODY)
+    monkeypatch.setenv("IONOSCOPE_KEY_SECRET", Fernet.generate_key().decode())
+    assert client.get(URL).json() == {**CONFIGURED, "readable": False}
+
+
+def test_keys_shorter_than_twenty_characters_are_rejected(account_db):
+    response = signed_in(account_db).put(URL, json={**BODY, "api_key": "TR169-short-key"})
+    assert response.status_code == 422
+
+
+@pytest.mark.parametrize("status", [401, 402, 403])
+def test_a_raw_provider_rejection_is_reported_as_a_rejected_personal_key(account_db, provider, status):
+    _, replies = provider
+    client = signed_in(account_db)
+    client.put(URL, json=BODY)
+    replies.append((status, {"detail": "Unauthorized"}))
+    assert client.post(DATASET, json=CONTEXT).json()["detail"]["code"] == "personal_llm_key_rejected"
