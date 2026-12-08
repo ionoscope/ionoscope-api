@@ -105,6 +105,18 @@ def connect(path: Path, *, write: bool = False):
                     db.execute("ALTER TABLE users ADD COLUMN created_at REAL NOT NULL DEFAULT 0")
                     db.execute("UPDATE users SET created_at = ?", (time(),))
                     db.execute("PRAGMA user_version = 2")
+        if version < 3:
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                if db.execute("PRAGMA user_version").fetchone()[0] < 3:
+                    db.execute("""CREATE TABLE user_llm_keys (
+                        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                        provider TEXT NOT NULL CHECK(provider IN ('deepseek', 'polza')),
+                        ciphertext BLOB NOT NULL,
+                        last4 TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    )""")
+                    db.execute("PRAGMA user_version = 3")
         if write:
             db.execute("BEGIN IMMEDIATE")
         yield db

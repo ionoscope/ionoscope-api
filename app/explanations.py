@@ -49,6 +49,12 @@ def save_cache(path, payload):
             temporary.unlink(missing_ok=True)
 
 
+async def structured_events(forecast: ForecastResponse, role: Role, result: dict):
+    yield event("start", {"forecast_id": forecast.forecast_id, "role": role.value})
+    yield event("delta", {"text": result["text"]})
+    yield event("done", result)
+
+
 async def explain_stream(forecast: ForecastResponse, role: Role, settings: Settings):
     yield event("start", {"forecast_id": forecast.forecast_id, "role": role.value})
     cached = read_cache(forecast.forecast_id, role, settings)

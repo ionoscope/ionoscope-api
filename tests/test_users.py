@@ -386,7 +386,7 @@ def test_migrate_version_one_auth_db(auth_db):
     response = client.get(f'{AUTH}/me')
     assert response.status_code == 200
     with closing(sqlite3.connect(auth_db)) as db:
-        assert db.execute('PRAGMA user_version').fetchone()[0] == 2
+        assert db.execute('PRAGMA user_version').fetchone()[0] == 3
         assert db.execute('SELECT id, email, password_hash, disabled FROM users ORDER BY id').fetchall() == rows['users']
         assert db.execute('SELECT DISTINCT is_admin FROM users').fetchall() == [(0,)]
         for table in rows.keys() - {'users'}:

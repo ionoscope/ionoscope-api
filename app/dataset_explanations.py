@@ -10,6 +10,8 @@ from fastapi import HTTPException
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Literal
 
+from .llm_adapter import post_explanation
+from .llm_keys import LLMKeyRequest
 from .clients import get_json, utc_timestamp, UpstreamServiceError
 from .observations import read_observations
 from .archive import read_archive
@@ -52,7 +54,7 @@ def hf_window(windows, session_time, now):
             'target_start': start.isoformat(), 'target_end': end.isoformat(), 'predicted_mhz': value}
 
 
-async def explain_dataset(request, settings):
+async def explain_dataset(request, settings, override: LLMKeyRequest | None = None):
     station = request.station.upper()
     now = datetime.now(UTC)
     context = dict(station=station, role=request.role.value, kind=request.kind,
@@ -253,24 +255,24 @@ async def explain_dataset(request, settings):
         if isinstance(value,dict): return {k:stable(v) for k,v in value.items() if k not in ('as_of','fetched_at','age_minutes')}
         if isinstance(value,list): return [stable(v) for v in value]
         return value
-    key = hashlib.sha256(json.dumps(stable(context),sort_keys=True).encode()).hexdigest()
     context['as_of'] = now.isoformat()
-    path = settings.forecast_cache_dir/'role-explanations-v11'/f'{key}.json'
-    try:
-        cached = json.loads(path.read_text(encoding='utf-8'))
-        if now.timestamp()-path.stat().st_mtime < 21600:
-            if settings.space_weather_enabled:
-                cached['context']=context
-            return cached
-    except (OSError,ValueError):
-        pass
+    path = None
+    if override is None:
+        key = hashlib.sha256(json.dumps(stable(context),sort_keys=True).encode()).hexdigest()
+        path = settings.forecast_cache_dir/'role-explanations-v11'/f'{key}.json'
+        try:
+            cached = json.loads(path.read_text(encoding='utf-8'))
+            if now.timestamp()-path.stat().st_mtime < 21600:
+                if settings.space_weather_enabled:
+                    cached['context']=context
+                return cached
+        except (OSError,ValueError):
+            pass
     if not settings.llm_service_url:
         raise HTTPException(503,detail={'code':'explanation_unavailable','message':'Explanation service not configured'})
-    async with httpx.AsyncClient(timeout=settings.llm_timeout_seconds) as client:
-        response = await client.post(settings.llm_service_url+'/v1/explain-dataset',json=context)
-        response.raise_for_status()
-    result = DatasetResult.model_validate(response.json()).model_dump()
+    result = DatasetResult.model_validate(
+        await post_explanation('/explain-dataset', context, settings, override)).model_dump()
     result.update(station=station,kind=request.kind,context=context)
-    if result['source']=='deepseek':
+    if path is not None and result['source']=='deepseek':
         save_cache(path,result)
     return result

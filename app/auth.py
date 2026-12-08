@@ -41,8 +41,12 @@ class InviteRequest(BaseModel):
     password: SecretStr = Field(min_length=12)
 
 
+def optional_user(session: SessionCookie = None) -> sqlite3.Row | None:
+    return auth_store.session_user(get_settings().auth_db_path, session) if session else None
+
+
 def current_user(response: Response, session: SessionCookie = None) -> sqlite3.Row:
-    user = auth_store.session_user(get_settings().auth_db_path, session) if session else None
+    user = optional_user(session)
     if user is None:
         raise HTTPException(401, detail={"code": "unauthenticated", "message": "Sign in required"})
     response.headers["Cache-Control"] = "no-store"
