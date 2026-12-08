@@ -23,3 +23,15 @@ Docker Compose dev/prod проверены командой config. Запуск
 nginx на работающем контуре и реальный LLM-вызов не выполнены: Docker Engine
 недоступен, провайдер не настроен. SSE проверен на имитаторе провайдера, включая
 поток, кэш по ролям, отказ и обрыв соединения.
+
+
+В настройках аккаунта GET, PUT и DELETE /api/v1/me/llm-key требуют сеанс.
+PUT принимает поля provider (deepseek или polza) и api_key (5–512 печатных ASCII-символов
+после обрезки пробелов). GET и PUT возвращают available, configured, provider и last4.
+DELETE возвращает HTTP 204. Если шифрование недоступно, GET возвращает available=false
+и configured=false, а PUT возвращает HTTP 503 с кодом personal_keys_unavailable.
+
+POST /api/v1/explain/dataset и POST /api/v1/explain используют личный ключ вошедшего
+пользователя без обращения к общему кэшу. Если провайдер отклоняет ключ, API возвращает
+HTTP 424 с кодом personal_llm_key_rejected. Для /api/v1/explain ошибка приходит в JSON до
+начала потока SSE.

@@ -11,6 +11,7 @@ from .auth import CurrentUser, UNAUTHENTICATED
 from .auth_store import connect
 from .config import get_settings
 from .role_context import TaskProfile
+from .llm_keys import LLMKeyRequest, LLMKeyStatus, delete_key, key_status, save_key
 from .schemas import Role
 
 
@@ -144,3 +145,18 @@ def replace_defaults(body: Defaults, user: CurrentUser) -> Defaults:
             (user["id"], body.model_dump_json()),
         )
     return body
+
+
+@router.get("/llm-key")
+def get_llm_key(user: CurrentUser) -> LLMKeyStatus:
+    return key_status(user["id"], get_settings())
+
+
+@router.put("/llm-key")
+def put_llm_key(body: LLMKeyRequest, user: CurrentUser) -> LLMKeyStatus:
+    return save_key(user["id"], body, get_settings())
+
+
+@router.delete("/llm-key", status_code=204)
+def delete_llm_key(user: CurrentUser) -> None:
+    delete_key(user["id"], get_settings())

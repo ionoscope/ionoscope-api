@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 
@@ -31,10 +31,12 @@ class Settings:
     auth_db_path: Path = Path("/app/auth/users.db")
     cookie_secure: bool = True
     public_url: str = ""
+    key_secret: str = field(default="", repr=False)
 
 
 def get_settings() -> Settings:
     return Settings(
+        key_secret=os.getenv("IONOSCOPE_KEY_SECRET", ""),
         auth_db_path=Path(os.getenv("IONOSCOPE_AUTH_DB_PATH", str(Settings.auth_db_path))),
         cookie_secure=os.getenv("IONOSCOPE_COOKIE_SECURE", "true").lower() != "false",
         public_url=os.getenv("IONOSCOPE_PUBLIC_URL", "").strip().rstrip("/"),

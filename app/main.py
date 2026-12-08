@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import httpx
 import sqlite3
+from typing import Annotated
 from datetime import UTC, datetime, timedelta
 from .archive import read_archive
 from .observations import ObservationHistory, read_observations
@@ -15,14 +16,16 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from .schemas import Parameter, ExplainRequest
-from .explanations import explain_stream, cached_explanation
+from .explanations import explain_stream, cached_explanation, structured_events
+from .llm_adapter import explain_saved_forecast
+from .llm_keys import personal_key
 
-from fastapi import FastAPI, HTTPException, Path, Query
+from fastapi import Depends, FastAPI, HTTPException, Path, Query
 
 from .clients import InsufficientObservationError, UpstreamServiceError, build_forecast, fetch_stations, ensure_station_active
 from .clients import get_json
 from .admin import router as admin_router
-from .auth import router as auth_router
+from .auth import optional_user, router as auth_router
 from .config import Settings, get_settings
 from .forecast_cache import ForecastCacheMiss, evaluate_forecast, get_forecast_status, load_forecast, save_forecast, load_forecast_by_id
 from .schemas import ErrorResponse, ForecastRequest, ForecastResponse, ForecastStatusResponse, HealthResponse, StationListResponse
@@ -44,6 +47,9 @@ app.include_router(auth_router)
 app.include_router(admin_router)
 app.include_router(preferences_router)
 
+ExplanationUser = Annotated[sqlite3.Row | None, Depends(optional_user)]
+PERSONAL_KEY_ERROR = {424: {"model": ErrorResponse, "description": "The provider rejected the personal API key"}}
+
 
 @app.get('/api/v1/space-weather',tags=['context'])
 async def space_weather(latitude: float | None = Query(None,ge=-90,le=90),
@@ -60,10 +66,12 @@ async def propagation(profile: TaskProfile):
     return await calculate_path(profile,get_settings())
 
 
-@app.post('/api/v1/explain/dataset', tags=['explanations'])
-async def dataset_explanation(request: DatasetExplainRequest):
+@app.post('/api/v1/explain/dataset', tags=['explanations'], responses=PERSONAL_KEY_ERROR)
+async def dataset_explanation(request: DatasetExplainRequest, user: ExplanationUser):
+    settings = get_settings()
     try:
-        return await explain_dataset(request,get_settings())
+        override = personal_key(user["id"], settings) if user is not None else None
+        return await explain_dataset(request, settings, override)
     except (httpx.HTTPError, ValueError, KeyError, TypeError, OSError, sqlite3.Error, UpstreamServiceError) as exc:
         raise HTTPException(503,detail={'code':'explanation_unavailable','message':'Dataset explanation unavailable'}) from exc
 
@@ -135,9 +143,9 @@ async def observation_history(station: str = Path(pattern=r"^[A-Za-z0-9_-]{1,32}
 
 
 @app.post("/api/v1/explain", response_class=StreamingResponse, operation_id="explainForecast",
-          responses={200: {"content": {"text/event-stream": {"schema": {"type": "string"},
+          responses={**PERSONAL_KEY_ERROR, 200: {"content": {"text/event-stream": {"schema": {"type": "string"},
                       "example": 'event: delta\ndata: {"text":"Explanation"}\n\n'}}, "description": "SSE events: start, delta, done (text, model), error (code, message)"}})
-async def explain(request: ExplainRequest):
+async def explain(request: ExplainRequest, user: ExplanationUser):
     settings = get_settings()
     try:
         result = load_forecast_by_id(request.forecast_id, settings)
@@ -145,8 +153,23 @@ async def explain(request: ExplainRequest):
             raise ForecastCacheMiss()
     except ForecastCacheMiss:
         raise HTTPException(409, detail={"code": "forecast_expired", "message": "Forecast has expired; request a new forecast"})
-    return StreamingResponse(explain_stream(with_freshness(result, evaluate_forecast(result, settings)), request.role, settings), media_type="text/event-stream",
-                             headers={"X-Accel-Buffering": "no", "Cache-Control": "no-cache"})
+    forecast = with_freshness(result, evaluate_forecast(result, settings))
+    override = personal_key(user["id"], settings) if user is not None else None
+    headers = {"X-Accel-Buffering": "no", "Cache-Control": "no-cache"}
+    if override is not None:
+        try:
+            if not settings.llm_service_url:
+                raise ValueError("Explanation service is not configured")
+            explanation = await explain_saved_forecast(forecast, request.role, settings, override)
+        except (ValueError, TypeError, KeyError, AttributeError, OSError):
+            raise HTTPException(503, detail={
+                "code": "explanation_unavailable", "message": "Explanation is temporarily unavailable",
+            }) from None
+        headers["Cache-Control"] = "no-store"
+        events = structured_events(forecast, request.role, explanation)
+    else:
+        events = explain_stream(forecast, request.role, settings)
+    return StreamingResponse(events, media_type="text/event-stream", headers=headers)
 
 
 def for_role(result: ForecastResponse, request: ForecastRequest, settings: Settings) -> ForecastResponse:
