@@ -304,6 +304,40 @@ def create_session(db: sqlite3.Connection, user_id: int, now: float) -> str:
     return token
 
 
+def change_password(path: Path, user_id: int, session: str, current_password: str,
+                    new_password: str, address: str) -> str | None:
+    with connect(path) as db:
+        user = db.execute("SELECT email, password_hash FROM users WHERE id = ? AND disabled = 0",
+                          (user_id,)).fetchone()
+        if user is None or not user["password_hash"]:
+            return None
+        if rate_limited(db, user["email"], address, time() - LOGIN_WINDOW_SECONDS):
+            raise TooManyAttempts
+    try:
+        verified = PASSWORD_HASHER.verify(user["password_hash"], current_password)
+    except VerifyMismatchError:
+        verified = False
+    new_hash = PASSWORD_HASHER.hash(new_password) if verified else None
+    with connect(path, write=True) as db:
+        now = time()
+        if rate_limited(db, user["email"], address, now - LOGIN_WINDOW_SECONDS):
+            raise TooManyAttempts
+        if not verified:
+            db.execute("INSERT INTO login_failures(email, address, failed_at) VALUES (?, ?, ?)",
+                       (user["email"], address, now))
+            return None
+        active = db.execute("""SELECT 1 FROM sessions JOIN users ON users.id = sessions.user_id
+            WHERE sessions.token_hash = ? AND sessions.user_id = ? AND sessions.expires_at > ?
+            AND users.disabled = 0 AND users.password_hash = ?""",
+            (token_hash(session), user_id, now, user["password_hash"])).fetchone()
+        if active is None:
+            return None
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user_id))
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+        db.execute("DELETE FROM invites WHERE user_id = ?", (user_id,))
+        return create_session(db, user_id, now)
+
+
 def session_user(path: Path, token: str) -> sqlite3.Row | None:
     with connect(path) as db:
         return db.execute(

@@ -41,6 +41,13 @@ class InviteRequest(BaseModel):
     password: SecretStr = Field(min_length=12)
 
 
+class ChangePasswordRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    current_password: SecretStr
+    new_password: SecretStr = Field(min_length=12)
+
+
 def optional_user(session: SessionCookie = None) -> sqlite3.Row | None:
     return auth_store.session_user(get_settings().auth_db_path, session) if session else None
 
@@ -115,6 +122,22 @@ def logout(session: SessionCookie = None) -> Response:
 @router.get("/me", responses=UNAUTHENTICATED)
 def me(user: CurrentUser) -> AccountRole:
     return AccountRole(email=user["email"], is_admin=bool(user["is_admin"]))
+
+
+@router.post("/password", status_code=204, responses=UNAUTHENTICATED)
+def change_password(body: ChangePasswordRequest, user: CurrentUser, request: Request,
+                    response: Response, session: SessionCookie = None) -> None:
+    settings = get_settings()
+    address = request.client.host if request.client else ""
+    try:
+        token = auth_store.change_password(settings.auth_db_path, user["id"], session,
+                                          body.current_password.get_secret_value(),
+                                          body.new_password.get_secret_value(), address)
+    except auth_store.TooManyAttempts as exc:
+        raise HTTPException(429, detail={"code": "too_many_attempts"}) from exc
+    if token is None:
+        raise HTTPException(400, detail={"code": "current_password_invalid"})
+    set_session(response, token, secure=settings.cookie_secure)
 
 
 @router.get("/check", status_code=204, responses=UNAUTHENTICATED)

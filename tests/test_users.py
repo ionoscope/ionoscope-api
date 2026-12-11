@@ -555,3 +555,23 @@ def test_admin_invite_link_uses_the_configured_public_address(admin_client, monk
     response = admin_client.post(ADMIN, json={'email': SECOND_EMAIL, 'is_admin': False},
                                  headers={'Host': 'attacker.example', 'X-Forwarded-Host': 'attacker.example'})
     assert response.json()['invite_url'].startswith('https://iono.example/invite/'), 'invite link follows request headers'
+
+
+def test_change_own_password(auth_db):
+    with TestClient(app, base_url=BASE_URL) as first, TestClient(app, base_url=BASE_URL) as second:
+        accept(first)
+        accept(second, SECOND_EMAIL)
+        old_session = first.cookies.get('ionoscope_session')
+        payload = {'current_password': PASSWORD, 'new_password': 'another long password'}
+        assert first.post(f'{AUTH}/password', json={**payload, 'email': SECOND_EMAIL}).status_code == 422
+        assert first.post(f'{AUTH}/password', json={**payload, 'current_password': 'wrong'}).status_code == 400
+        assert first.post(f'{AUTH}/password', json={**payload, 'new_password': 'short'}).status_code == 422
+        assert first.post(f'{AUTH}/password', json=payload).status_code == 204
+        assert first.get(f'{AUTH}/me').status_code == 200
+        assert first.get(f'{AUTH}/me', headers={'cookie': f'ionoscope_session={old_session}'}).status_code == 401
+        assert second.get(f'{AUTH}/me').status_code == 200
+        assert second.post(f'{AUTH}/login', json={'email': SECOND_EMAIL, 'password': PASSWORD}).status_code == 200
+        assert first.post(f'{AUTH}/login', json={'email': EMAIL, 'password': PASSWORD}).status_code == 401
+        assert first.post(f'{AUTH}/login', json={'email': EMAIL, 'password': payload['new_password']}).status_code == 200
+    with TestClient(app, base_url=BASE_URL) as anonymous:
+        assert anonymous.post(f'{AUTH}/password', json=payload).status_code == 401
